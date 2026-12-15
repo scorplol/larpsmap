@@ -4,7 +4,41 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Push Notifications</title>
-  <link rel="manifest" href="./manifest.json">
+
+  <!-- 1. Įkraunam konfigūraciją -->
+  <script src="./config.js"></script>
+
+  <!-- 2. Pritaikom konfigūraciją puslapiui IR sugeneruojam manifest.json -->
+  <script>
+    document.documentElement.lang = CONFIG.page.lang;
+    document.title = CONFIG.page.title;
+
+    (function buildManifest() {
+      const a = CONFIG.app;
+      const manifest = {
+        name: a.name,
+        short_name: a.shortName,
+        description: a.description,
+        start_url: new URL('./', location.href).href,
+        scope: new URL('./', location.href).href,
+        display: a.display,
+        background_color: a.backgroundColor,
+        theme_color: a.themeColor,
+        lang: CONFIG.page.lang,
+        icons: a.icons || []
+      };
+      Object.keys(manifest).forEach(k => {
+        if (manifest[k] === undefined || manifest[k] === null) delete manifest[k];
+      });
+
+      const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
+      const link = document.createElement('link');
+      link.rel = 'manifest';
+      link.href = URL.createObjectURL(blob);
+      document.head.appendChild(link);
+    })();
+  </script>
+
   <style>
     body { font-family: sans-serif; margin: 2rem; }
     label { display: block; margin-bottom: 0.25rem; }
@@ -12,45 +46,60 @@
     input { width: 8rem; }
     #status { margin-top: 1rem; }
     #log { color: #444; font-size: 0.9rem; white-space: pre-line; }
-    #iosHint {
-      display: none;
-      border: 1px solid #000;
-      padding: 0.75rem;
-      margin-bottom: 1rem;
+    #iosHint, #fileWarn {
+      display: none; border: 1px solid #000;
+      padding: 0.75rem; margin-bottom: 1rem;
     }
   </style>
 </head>
 <body>
 
-  <div id="iosHint">
-    <strong>On iPhone/iPad, notifications only work after you add this page to your Home Screen.</strong><br>
-    Tap the <em>Share</em> button → <em>Add to Home Screen</em>, then open the app from the Home Screen.
+  <div id="fileWarn">
+    <strong>Atidaryta per file://</strong><br>
+    Service Worker ir pranešimai neveikia per file:// — reikia http://localhost arba https://.
   </div>
 
-  <h1>Notifications</h1>
+  <div id="iosHint">
+    <strong>iPhone / iPad:</strong> pranešimai veikia tik po to, kai pridėsi šį puslapį į
+    <em>Home Screen</em> (Share → Add to Home Screen) ir atidarysi būtent iš ten.
+  </div>
 
-  <label for="interval">Interval (seconds)</label>
-  <input id="interval" type="number" min="1" value="5">
+  <h1 id="heading"></h1>
 
-  <label for="count">Number of messages</label>
-  <input id="count" type="number" min="1" value="3">
+  <label id="intervalLabel" for="interval"></label>
+  <input id="interval" type="number" min="1">
 
-  <button id="start">Start</button>
-  <button id="stop">Stop</button>
-  <button id="test">Test one notification</button>
+  <label id="countLabel" for="count"></label>
+  <input id="count" type="number" min="1">
 
-  <p id="status">Status: stopped</p>
+  <button id="start"></button>
+  <button id="stop"></button>
+  <button id="test"></button>
+
+  <p id="status"></p>
   <p id="log"></p>
 
   <script>
+    // ---------- Pritaikom tekstus iš config.js ----------
+    document.getElementById('heading').textContent       = CONFIG.app.name;
+    document.getElementById('intervalLabel').textContent = CONFIG.texts.intervalLabel;
+    document.getElementById('countLabel').textContent    = CONFIG.texts.countLabel;
+    document.getElementById('start').textContent         = CONFIG.texts.startButton;
+    document.getElementById('stop').textContent          = CONFIG.texts.stopButton;
+    document.getElementById('test').textContent          = CONFIG.texts.testButton;
+
     const intervalInput = document.getElementById('interval');
-    const countInput = document.getElementById('count');
+    const countInput    = document.getElementById('count');
+    intervalInput.value = CONFIG.defaults.interval;
+    countInput.value    = CONFIG.defaults.count;
+
     const startBtn = document.getElementById('start');
-    const stopBtn = document.getElementById('stop');
-    const testBtn = document.getElementById('test');
+    const stopBtn  = document.getElementById('stop');
+    const testBtn  = document.getElementById('test');
     const statusEl = document.getElementById('status');
-    const logEl = document.getElementById('log');
-    const iosHint = document.getElementById('iosHint');
+    const logEl    = document.getElementById('log');
+    const fileWarn = document.getElementById('fileWarn');
+    const iosHint  = document.getElementById('iosHint');
 
     let registration = null;
     let timerId = null;
@@ -59,7 +108,6 @@
     let intervalMs = 5000;
     let sent = 0;
 
-    // --- detect iOS and whether we're running as an installed PWA ---
     const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
                   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
     const isStandalone = window.matchMedia('(display-mode: standalone)').matches ||
@@ -71,18 +119,15 @@
     }
 
     function updateStatus(msg) {
-      statusEl.textContent = 'Status: ' + (msg || (running ? 'running' : 'stopped'));
+      statusEl.textContent = msg || (running ? CONFIG.texts.statusRunning : CONFIG.texts.statusStopped);
     }
 
     async function ensureRegistration() {
       if (registration) return registration;
-
-      // Relative path so it works under https://user.github.io/repo/
       const swUrl = new URL('./sw.js', window.location.href).href;
-
       try {
         const reg = await navigator.serviceWorker.register(swUrl);
-        await navigator.serviceWorker.ready;   // wait until ACTIVE
+        await navigator.serviceWorker.ready;
         registration = reg;
         log('Service worker registered and active');
       } catch (err) {
@@ -93,29 +138,41 @@
     }
 
     async function ensurePermission() {
-      if (!('Notification' in window)) {
-        return { ok: false, reason: 'Notification API unavailable in this browser' };
-      }
-      if (!window.isSecureContext) {
-        return { ok: false, reason: 'Not a secure context — must be https://' };
-      }
+      if (!('Notification' in window)) return { ok: false, reason: CONFIG.texts.statusNoApi };
+      if (!window.isSecureContext)      return { ok: false, reason: CONFIG.texts.statusInsecure };
       if (Notification.permission === 'granted') return { ok: true };
-      if (Notification.permission === 'denied') {
-        return { ok: false, reason: 'Permission denied — reset it in the browser site settings' };
-      }
+      if (Notification.permission === 'denied')  return { ok: false, reason: CONFIG.texts.statusDenied };
       const res = await Notification.requestPermission();
       return res === 'granted'
         ? { ok: true }
         : { ok: false, reason: 'Permission prompt returned: ' + res };
     }
 
+    // ---------- Surenkam NotificationOptions iš config.js ----------
+    function buildNotificationOptions() {
+      const n = CONFIG.notification;
+      const opts = { body: n.body };
+
+      if (n.icon)   opts.icon = n.icon;
+      if (n.badge)  opts.badge = n.badge;
+      if (n.image)  opts.image = n.image;
+      if (n.tag !== null && n.tag !== undefined && n.tag !== '') opts.tag = n.tag;
+      if (typeof n.requireInteraction === 'boolean') opts.requireInteraction = n.requireInteraction;
+      if (typeof n.renotify === 'boolean')           opts.renotify = n.renotify;
+      if (typeof n.silent === 'boolean')             opts.silent = n.silent;
+      if (n.vibrate) opts.vibrate = n.vibrate;
+      if (n.dir)     opts.dir = n.dir;
+      if (n.lang)    opts.lang = n.lang;
+      if (n.timestamp !== undefined) opts.timestamp = n.timestamp;
+      if (n.actions && n.actions.length) opts.actions = n.actions;
+      if (n.data)    opts.data = n.data;
+
+      return opts;
+    }
+
     async function showNotification() {
-      const title = 'Pranešimas';
-      const options = {
-        body: 'Labas, kaip tau sekasi?',
-        tag: 'labas-' + Date.now(),
-        requireInteraction: true
-      };
+      const title   = CONFIG.notification.title;
+      const options = buildNotificationOptions();
       sent++;
       let shown = false;
 
@@ -157,11 +214,10 @@
     async function start() {
       const perm = await ensurePermission();
       if (!perm.ok) { updateStatus(perm.reason); log(perm.reason); return; }
-
       await ensureRegistration();
 
       intervalMs = Math.max(1, Number(intervalInput.value) || 1) * 1000;
-      remaining = Math.max(1, Math.floor(Number(countInput.value) || 1));
+      remaining  = Math.max(1, Math.floor(Number(countInput.value) || 1));
       sent = 0;
 
       running = true;
@@ -188,23 +244,27 @@
     stopBtn.addEventListener('click', stop);
     testBtn.addEventListener('click', test);
 
-    // --- initial state ---
-    if (isIOS && !isStandalone) {
+    // ---------- Pradinė būsena ----------
+    if (location.protocol === 'file:') {
+      fileWarn.style.display = 'block';
+      updateStatus('opened via file:// — serve over http://localhost');
+      startBtn.disabled = stopBtn.disabled = testBtn.disabled = true;
+    } else if (isIOS && !isStandalone) {
       iosHint.style.display = 'block';
       updateStatus('iOS: add to Home Screen to enable notifications');
     } else if (!window.isSecureContext) {
-      updateStatus('not a secure context — must be https://');
+      updateStatus(CONFIG.texts.statusInsecure);
     } else if (!('Notification' in window)) {
-      updateStatus('Notification API unavailable');
+      updateStatus(CONFIG.texts.statusNoApi);
     } else if (Notification.permission === 'granted') {
-      updateStatus('ready (permission granted)');
+      updateStatus(CONFIG.texts.statusReady);
+      ensureRegistration();
     } else if (Notification.permission === 'denied') {
-      updateStatus('permission denied');
+      updateStatus(CONFIG.texts.statusDenied);
     } else {
-      updateStatus('permission not requested yet');
+      updateStatus(CONFIG.texts.statusNotReq);
+      ensureRegistration();
     }
-
-    ensureRegistration();
   </script>
 </body>
 </html>
