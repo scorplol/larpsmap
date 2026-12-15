@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="lt">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Push Notifications</title>
+  <link rel="manifest" href="./manifest.json">
+  <style>
+    body { font-family: sans-serif; margin: 2rem; }
+    label { display: block; margin-bottom: 0.25rem; }
+    input, button { font: inherit; padding: 0.25rem 0.5rem; margin-bottom: 0.75rem; }
+    input { width: 8rem; }
+    #status { margin-top: 1rem; }
+    #log { color: #444; font-size: 0.9rem; white-space: pre-line; }
+    #iosHint {
+      display: none;
+      border: 1px solid #000;
+      padding: 0.75rem;
+      margin-bottom: 1rem;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="iosHint">
+    <strong>On iPhone/iPad, notifications only work after you add this page to your Home Screen.</strong><br>
+    Tap the <em>Share</em> button → <em>Add to Home Screen</em>, then open the app from the Home Screen.
+  </div>
+
+  <h1>Notifications</h1>
+
+  <label for="interval">Interval (seconds)</label>
+  <input id="interval" type="number" min="1" value="5">
+
+  <label for="count">Number of messages</label>
+  <input id="count" type="number" min="1" value="3">
+
+  <button id="start">Start</button>
+  <button id="stop">Stop</button>
+  <button id="test">Test one notification</button>
+
+  <p id="status">Status: stopped</p>
+  <p id="log"></p>
+
+  <script>
+    const intervalInput = document.getElementById('interval');
+    const countInput = document.getElementById('count');
+    const startBtn = document.getElementById('start');
+    const stopBtn = document.getElementById('stop');
+    const testBtn = document.getElementById('test');
+    const statusEl = document.getElementById('status');
+    const logEl = document.getElementById('log');
+    const iosHint = document.getElementById('iosHint');
+
+    let registration = null;
+    let timerId = null;
+    let running = false;
+    let remaining = 0;
+    let intervalMs = 5000;
+    let sent = 0;
+
+    // --- detect iOS and whether we're running as an installed PWA ---
+    const isIOS = /iP(hone|ad|od)/.test(navigator.userAgent) ||
+                  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches ||
+                         window.navigator.standalone === true;
+
+    function log(msg) {
+      console.log('[notify]', msg);
+      logEl.textContent = msg;
+    }
+
+    function updateStatus(msg) {
+      statusEl.textContent = 'Status: ' + (msg || (running ? 'running' : 'stopped'));
+    }
+
+    async function ensureRegistration() {
+      if (registration) return registration;
+
+      // Relative path so it works under https://user.github.io/repo/
+      const swUrl = new URL('./sw.js', window.location.href).href;
+
+      try {
+        const reg = await navigator.serviceWorker.register(swUrl);
+        await navigator.serviceWorker.ready;   // wait until ACTIVE
+        registration = reg;
+        log('Service worker registered and active');
+      } catch (err) {
+        log('SW registration failed: ' + err.message);
+        console.error(err);
+      }
+      return registration;
+    }
+
+    async function ensurePermission() {
+      if (!('Notification' in window)) {
+        return { ok: false, reason: 'Notification API unavailable in this browser' };
+      }
+      if (!window.isSecureContext) {
+        return { ok: false, reason: 'Not a secure context — must be https://' };
+      }
+      if (Notification.permission === 'granted') return { ok: true };
+      if (Notification.permission === 'denied') {
+        return { ok: false, reason: 'Permission denied — reset it in the browser site settings' };
+      }
+      const res = await Notification.requestPermission();
+      return res === 'granted'
+        ? { ok: true }
+        : { ok: false, reason: 'Permission prompt returned: ' + res };
+    }
+
+    async function showNotification() {
+      const title = 'Pranešimas';
+      const options = {
+        body: 'Labas, kaip tau sekasi?',
+        tag: 'labas-' + Date.now(),
+        requireInteraction: true
+      };
+      sent++;
+      let shown = false;
+
+      const reg = await ensureRegistration();
+      if (reg && typeof reg.showNotification === 'function') {
+        try {
+          await reg.showNotification(title, options);
+          log('Notification #' + sent + ' shown via ServiceWorker');
+          shown = true;
+        } catch (err) {
+          log('SW showNotification failed: ' + err.message);
+          console.error(err);
+        }
+      }
+
+      if (!shown && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(title, options);
+          log('Notification #' + sent + ' shown via Notification constructor');
+          shown = true;
+        } catch (err) {
+          log('Notification constructor failed: ' + err.message);
+          console.error(err);
+        }
+      }
+
+      if (!shown) log('FAILED to show notification #' + sent);
+    }
+
+    function tick() {
+      if (!running) return;
+      showNotification().finally(() => {
+        remaining--;
+        if (remaining <= 0) { stop(); return; }
+        timerId = setTimeout(tick, intervalMs);
+      });
+    }
+
+    async function start() {
+      const perm = await ensurePermission();
+      if (!perm.ok) { updateStatus(perm.reason); log(perm.reason); return; }
+
+      await ensureRegistration();
+
+      intervalMs = Math.max(1, Number(intervalInput.value) || 1) * 1000;
+      remaining = Math.max(1, Math.floor(Number(countInput.value) || 1));
+      sent = 0;
+
+      running = true;
+      updateStatus();
+      log('Starting: ' + remaining + ' notification(s), every ' + (intervalMs / 1000) + 's');
+      tick();
+    }
+
+    function stop() {
+      running = false;
+      if (timerId !== null) { clearTimeout(timerId); timerId = null; }
+      updateStatus();
+      log('Stopped. Sent ' + sent + ' notification(s).');
+    }
+
+    async function test() {
+      const perm = await ensurePermission();
+      if (!perm.ok) { updateStatus(perm.reason); log(perm.reason); return; }
+      await ensureRegistration();
+      await showNotification();
+    }
+
+    startBtn.addEventListener('click', start);
+    stopBtn.addEventListener('click', stop);
+    testBtn.addEventListener('click', test);
+
+    // --- initial state ---
+    if (isIOS && !isStandalone) {
+      iosHint.style.display = 'block';
+      updateStatus('iOS: add to Home Screen to enable notifications');
+    } else if (!window.isSecureContext) {
+      updateStatus('not a secure context — must be https://');
+    } else if (!('Notification' in window)) {
+      updateStatus('Notification API unavailable');
+    } else if (Notification.permission === 'granted') {
+      updateStatus('ready (permission granted)');
+    } else if (Notification.permission === 'denied') {
+      updateStatus('permission denied');
+    } else {
+      updateStatus('permission not requested yet');
+    }
+
+    ensureRegistration();
+  </script>
+</body>
+</html>
